@@ -13,6 +13,13 @@
       <nav class="page-nav">
         <a class="button-link" href="/dashboard">Dashboard</a>
         <a class="button-link" href="/records">Saved predictions</a>
+        {% if session.get('user_id') %}
+          <form action="{{ url_for('logout') }}" method="post" style="display: inline; margin: 0;">
+            <button type="submit" class="button-link" style="margin-top: 0;">Logout</button>
+          </form>
+        {% else %}
+          <a class="button-link" href="/login">Login</a>
+        {% endif %}
       </nav>
 
       {% if error %}

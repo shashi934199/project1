@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Login | Student Performance Predictor</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+  </head>
+  <body>
+    <div class="container">
+      <h1>Welcome Back</h1>
+      <p class="subtitle">Sign in to continue to the Student Performance Predictor.</p>
+
+      {% if request.args.get('registered') %}
+        <div class="message">Account created. Log in with your username or email.</div>
+      {% endif %}
+
+      {% if error %}
+        <div class="message error">{{ error }}</div>
+      {% endif %}
+
+      <form action="{{ url_for('login') }}" method="post" class="form-grid">
+        <div class="field">
+          <label for="login">Username or Email</label>
+          <input type="text" id="login" name="login" value="{{ login or '' }}" placeholder="Enter your username or email" autocomplete="username" required />
+        </div>
+
+        <div class="field">
+          <label for="password">Password</label>
+          <input type="password" id="password" name="password" placeholder="Enter your password" required />
+        </div>
+
+        <div class="field" style="grid-column: 1 / -1;">
+          <label style="display: flex; align-items: center; gap: 10px; font-weight: 500;">
+            <input type="checkbox" name="remember" />
+            <span>Remember me</span>
+          </label>
+        </div>
+
+        <div class="field" style="grid-column: 1 / -1;">
+          <button type="submit">Login</button>
+        </div>
+      </form>
+
+      <p class="subtitle" style="margin-top: 20px;">
+        Don't have an account?
+        <a href="/register" class="button-link" style="margin-left: 8px;">Create account</a>
+      </p>
+    </div>
+  </body>
+</html>

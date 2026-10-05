@@ -1,11 +1,13 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import importlib.util
 import sqlite3
+from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from flask import Flask, redirect, render_template, request, url_for
+from flask import Flask, redirect, render_template, request, session, url_for
+from werkzeug.security import check_password_hash, generate_password_hash
 
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_FILE = BASE_DIR / "model .py"
@@ -27,12 +29,31 @@ model_module = load_model_module()
 model_module.load_model(MODEL_PKL)
 
 
+def get_db_connection() -> sqlite3.Connection:
+    connection = sqlite3.connect(DB_PATH)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
 def init_db() -> None:
-    with sqlite3.connect(DB_PATH) as connection:
+    with get_db_connection() as connection:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                full_name TEXT NOT NULL,
+                username TEXT NOT NULL UNIQUE,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS prediction_records (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER,
                 student_name TEXT NOT NULL,
                 branch_name TEXT NOT NULL,
                 gender TEXT NOT NULL,
@@ -51,19 +72,40 @@ def init_db() -> None:
         )
         connection.commit()
 
+        columns = [row[1] for row in connection.execute("PRAGMA table_info(prediction_records)").fetchall()]
+        if "user_id" not in columns:
+            connection.execute("ALTER TABLE prediction_records ADD COLUMN user_id INTEGER")
+            connection.commit()
 
-def save_prediction(profile: dict[str, str], payload: dict[str, float], result: dict[str, Any]) -> None:
-    with sqlite3.connect(DB_PATH) as connection:
+
+def require_login(view: Callable[..., Any]) -> Callable[..., Any]:
+    @wraps(view)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        if "user_id" not in session:
+            return redirect(url_for("login"))
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def save_prediction(
+    profile: dict[str, str],
+    payload: dict[str, float],
+    result: dict[str, Any],
+    user_id: int,
+) -> None:
+    with get_db_connection() as connection:
         connection.execute(
             """
             INSERT INTO prediction_records (
-                student_name, branch_name, gender,
+                user_id, student_name, branch_name, gender,
                 study_hours, attendance, assignment_score,
                 sleep_hours, tutoring_hours, parental_support, stress_level,
                 prediction, confidence
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                user_id,
                 profile.get("StudentName", ""),
                 profile.get("BranchName", ""),
                 profile.get("Gender", ""),
@@ -83,26 +125,151 @@ def save_prediction(profile: dict[str, str], payload: dict[str, float], result: 
 
 init_db()
 app = Flask(__name__)
+app.secret_key = "student-performance-project-secret-key"
 
 
 @app.route("/", methods=["GET"])
+@require_login
 def index():
-    return render_template("index.html")
+    return render_template("index.html", username=session.get("username"))
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if session.get("user_id"):
+        return redirect(url_for("index"))
+
+    if request.method == "POST":
+        login_identifier = request.form.get(
+            "login", request.form.get("username", "")
+        ).strip()
+        password = request.form.get("password", "")
+
+        if not login_identifier or not password:
+            return render_template(
+                "login.html",
+                error="Please enter your username or email and password.",
+                login=login_identifier,
+            )
+
+        with get_db_connection() as connection:
+            user = connection.execute(
+                """
+                SELECT * FROM users
+                WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE
+                """,
+                (login_identifier, login_identifier),
+            ).fetchone()
+
+        if user is not None and check_password_hash(user["password_hash"], password):
+            session.clear()
+            session["user_id"] = user["id"]
+            session["username"] = user["username"]
+            return redirect(url_for("index"))
+
+        return render_template(
+            "login.html",
+            error="Invalid username/email or password. Check your details or create an account.",
+            login=login_identifier,
+        )
+
+    return render_template("login.html")
+
+
+@app.route("/logout", methods=["GET", "POST"])
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+
+@app.route("/register", methods=["GET", "POST"])
+def register():
+    if session.get("user_id"):
+        return redirect(url_for("index"))
+
+    if request.method == "POST":
+        full_name = request.form.get("full_name", "").strip()
+        username = request.form.get("username", "").strip()
+        email = request.form.get("email", "").strip()
+        password = request.form.get("password", "")
+        confirm_password = request.form.get("confirm_password", "")
+
+        if not all([full_name, username, email, password, confirm_password]):
+            return render_template(
+                "register.html",
+                error="Please fill in all fields.",
+                full_name=full_name,
+                username=username,
+                email=email,
+            )
+
+        if password != confirm_password:
+            return render_template(
+                "register.html",
+                error="Passwords do not match.",
+                full_name=full_name,
+                username=username,
+                email=email,
+            )
+
+        if len(password) < 6:
+            return render_template(
+                "register.html",
+                error="Password must be at least 6 characters long.",
+                full_name=full_name,
+                username=username,
+                email=email,
+            )
+
+        with get_db_connection() as connection:
+            existing_user = connection.execute(
+                """
+                SELECT id FROM users
+                WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE
+                """,
+                (username, email),
+            ).fetchone()
+
+            if existing_user is not None:
+                return render_template(
+                    "register.html",
+                    error="Username or email already exists. Please log in or choose another.",
+                    full_name=full_name,
+                    username=username,
+                    email=email,
+                )
+
+            connection.execute(
+                """
+                INSERT INTO users (full_name, username, email, password_hash)
+                VALUES (?, ?, ?, ?)
+                """,
+                (full_name, username, email, generate_password_hash(password)),
+            )
+            connection.commit()
+
+        return redirect(url_for("login", registered=1))
+
+    return render_template("register.html")
 
 
 @app.route("/dashboard")
+@require_login
 def dashboard():
-    with sqlite3.connect(DB_PATH) as connection:
+    with get_db_connection() as connection:
         total_predictions = connection.execute(
-            "SELECT COUNT(*) FROM prediction_records"
+            "SELECT COUNT(*) FROM prediction_records WHERE user_id = ?",
+            (session["user_id"],),
         ).fetchone()[0]
         branch_counts = connection.execute(
             """
             SELECT branch_name, COUNT(*) AS prediction_count
             FROM prediction_records
+            WHERE user_id = ?
             GROUP BY branch_name
             ORDER BY prediction_count DESC, branch_name
-            """
+            """,
+            (session["user_id"],),
         ).fetchall()
     return render_template(
         "dashboard.html",
@@ -112,11 +279,11 @@ def dashboard():
 
 
 @app.route("/records")
+@require_login
 def records():
     search = request.args.get("search", "").strip()
     escaped_search = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    with sqlite3.connect(DB_PATH) as connection:
-        connection.row_factory = sqlite3.Row
+    with get_db_connection() as connection:
         if search:
             rows = connection.execute(
                 """
@@ -124,10 +291,10 @@ def records():
                        assignment_score, sleep_hours, tutoring_hours, parental_support,
                        stress_level, prediction, confidence, created_at
                 FROM prediction_records
-                WHERE student_name LIKE ? ESCAPE '\\'
+                WHERE user_id = ? AND student_name LIKE ? ESCAPE '\\'
                 ORDER BY id DESC
                 """,
-                (f"%{escaped_search}%",),
+                (session["user_id"], f"%{escaped_search}%"),
             ).fetchall()
         else:
             rows = connection.execute(
@@ -136,21 +303,28 @@ def records():
                        assignment_score, sleep_hours, tutoring_hours, parental_support,
                        stress_level, prediction, confidence, created_at
                 FROM prediction_records
+                WHERE user_id = ?
                 ORDER BY id DESC
-                """
+                """,
+                (session["user_id"],),
             ).fetchall()
     return render_template("records.html", records=rows, search=search)
 
 
 @app.route("/records/<int:record_id>/delete", methods=["POST"])
+@require_login
 def delete_record(record_id: int):
-    with sqlite3.connect(DB_PATH) as connection:
-        connection.execute("DELETE FROM prediction_records WHERE id = ?", (record_id,))
+    with get_db_connection() as connection:
+        connection.execute(
+            "DELETE FROM prediction_records WHERE id = ? AND user_id = ?",
+            (record_id, session["user_id"]),
+        )
         connection.commit()
     return redirect(url_for("records", search=request.form.get("search", "")))
 
 
 @app.route("/predict", methods=["POST"])
+@require_login
 def predict():
     try:
         payload = {}
@@ -188,7 +362,7 @@ def predict():
             payload[key] = value
 
         result = model_module.predict_performance(payload)
-        save_prediction(profile, payload, result)
+        save_prediction(profile, payload, result, session["user_id"])
         return render_template(
             "result.html",
             label=result["label"],
@@ -198,7 +372,7 @@ def predict():
             profile=profile,
         )
     except ValueError as exc:
-        return render_template("index.html", error=str(exc))
+        return render_template("index.html", error=str(exc), username=session.get("username"))
 
 
 if __name__ == "__main__":

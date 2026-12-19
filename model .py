@@ -27,12 +27,17 @@ def build_student_dataset(path: Path) -> pd.DataFrame:
     ]
 
     if path.exists() and path.stat().st_size > 0:
-        df = pd.read_csv(path)
-        if list(df.columns) == expected_columns and not df.empty:
-            labels = set(df["Performance"].dropna().unique())
-            if {"Low", "Average", "High"}.issubset(labels):
-                return df
+        try:
+            df = pd.read_csv(path)
+        except (pd.errors.EmptyDataError, pd.errors.ParserError):
+            df = pd.DataFrame()
+        else:
+            if list(df.columns) == expected_columns and not df.empty:
+                labels = set(df["Performance"].dropna().unique())
+                if {"Low", "Average", "High"}.issubset(labels):
+                    return df
 
+    path.parent.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(42)
     rows = []
     label_ranges = {
@@ -140,6 +145,7 @@ def train_model() -> RandomForestClassifier:
 
 
 def save_model(model: RandomForestClassifier, path: Path = MODEL_PATH) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as file:
         pickle.dump(model, file)
 
@@ -150,11 +156,25 @@ def load_model(path: Path = MODEL_PATH) -> RandomForestClassifier:
         save_model(model, path)
         return model
 
-    with path.open("rb") as file:
-        return pickle.load(file)
+    try:
+        with path.open("rb") as file:
+            model = pickle.load(file)
+    except (pickle.PickleError, AttributeError, EOFError, ImportError, ValueError):
+        model = train_model()
+        save_model(model, path)
+        return model
+
+    if not isinstance(model, RandomForestClassifier):
+        model = train_model()
+        save_model(model, path)
+
+    return model
 
 
 def predict_performance(raw_features: dict) -> dict:
+    if not isinstance(raw_features, dict):
+        raise TypeError("raw_features must be a dictionary of numeric values.")
+
     required_keys = [
         "StudyHours",
         "Attendance",
@@ -168,8 +188,8 @@ def predict_performance(raw_features: dict) -> dict:
         if key not in raw_features:
             raise ValueError(f"Missing required value: {key}")
 
-    features = pd.DataFrame(
-        [[
+    try:
+        numeric_values = [
             float(raw_features["StudyHours"]),
             float(raw_features["Attendance"]),
             float(raw_features["AssignmentScore"]),
@@ -177,7 +197,12 @@ def predict_performance(raw_features: dict) -> dict:
             float(raw_features["TutoringHours"]),
             float(raw_features["ParentalSupport"]),
             float(raw_features["StressLevel"]),
-        ]],
+        ]
+    except (TypeError, ValueError) as exc:
+        raise ValueError("All model inputs must be numeric values.") from exc
+
+    features = pd.DataFrame(
+        [numeric_values],
         columns=[
             "StudyHours",
             "Attendance",

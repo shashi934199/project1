@@ -159,7 +159,14 @@ def load_model(path: Path = MODEL_PATH) -> RandomForestClassifier:
     try:
         with path.open("rb") as file:
             model = pickle.load(file)
-    except (pickle.PickleError, AttributeError, EOFError, ImportError, ValueError):
+    except (
+        pickle.PickleError,
+        AttributeError,
+        EOFError,
+        ImportError,
+        TypeError,
+        ValueError,
+    ):
         model = train_model()
         save_model(model, path)
         return model
